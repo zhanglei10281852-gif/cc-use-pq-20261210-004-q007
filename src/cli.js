@@ -1,7 +1,9 @@
 import { pathToFileURL } from 'node:url';
-import { analyzeBundle } from './case/analysis.js';
+import { analyzeBundleWithIndex } from './case/analysis.js';
 import { auditHandover } from './case/audit.js';
-import { CaseStore, verifyPacketFile } from './case/store.js';
+import { readManifest } from './case/input.js';
+import { buildNarrowPacket, crossCheckReplay, replayNarrowPacketFile } from './case/narrow.js';
+import { CaseStore, verifyPacketFile, writeAtomicJson } from './case/store.js';
 
 const USAGE = [
   '用法',
@@ -11,6 +13,8 @@ const USAGE = [
   '  charge-trace export <案件库> <案件标识> <移交包路径>',
   '  charge-trace verify <移交包路径> [预期摘要]',
   '  charge-trace audit <移交包路径> <采集包目录> [预期摘要]',
+  '  charge-trace narrow <案件库> <案件标识> <停机序号> <采集包目录> <窄包路径>',
+  '  charge-trace replay <窄包路径> [预期摘要] [案件库]',
 ].join('\n');
 
 function ordinal(text, minimum, name) {
@@ -25,9 +29,9 @@ const operations = {
   ingest: {
     parameters: [2],
     async run([root, bundle]) {
-      const analysis = await analyzeBundle(bundle);
+      const { analysis, index } = await analyzeBundleWithIndex(bundle);
       const store = new CaseStore(root);
-      return store.register(analysis);
+      return store.register(analysis, index);
     },
   },
   inspect: {
@@ -58,6 +62,71 @@ const operations = {
   verify: {
     parameters: [1, 2],
     run: ([packet, expected]) => verifyPacketFile(packet, expected),
+  },
+  narrow: {
+    parameters: [5],
+    async run([root, caseId, incident, bundle, destination]) {
+      const store = new CaseStore(root);
+      const { analysis, index } = await store.loadIndex(caseId);
+      const { manifest } = await readManifest(bundle);
+      if (manifest.caseId !== caseId || manifest.station !== analysis.station) {
+        throw new Error('采集包与登记案件或站点不同');
+      }
+      const built = await buildNarrowPacket({
+        analysis,
+        index,
+        manifest,
+        bundleDirectory: bundle,
+        incidentSequence: ordinal(incident, 1, '停机序号'),
+      });
+      try {
+        await writeAtomicJson(destination, built.packet, 48 * 1024 * 1024);
+      } catch (error) {
+        if (error.code !== 'EEXIST') {
+          throw error;
+        }
+        const existing = await replayNarrowPacketFile(destination, built.packet.sha256);
+        return {
+          caseId,
+          destination,
+          packetSha256: built.packet.sha256,
+          readBytes: built.readBytes,
+          budgetBytes: built.budgetBytes,
+          frameCount: built.frameCount,
+          imageCount: built.imageCount,
+          reused: true,
+          classification: existing.classification,
+        };
+      }
+      return {
+        caseId,
+        destination,
+        packetSha256: built.packet.sha256,
+        readBytes: built.readBytes,
+        budgetBytes: built.budgetBytes,
+        frameCount: built.frameCount,
+        imageCount: built.imageCount,
+        reused: false,
+      };
+    },
+  },
+  replay: {
+    parameters: [1, 2, 3],
+    async run([packet, expected, root]) {
+      const result = await replayNarrowPacketFile(packet, expected);
+      if (root === undefined) {
+        return result;
+      }
+      const store = new CaseStore(root);
+      const registered = await store.inspect(result.caseId);
+      const { analysis } = await store.loadIndex(result.caseId);
+      const check = crossCheckReplay(result, analysis);
+      return {
+        ...result,
+        storeCrossCheck: check,
+        currentRevision: registered.revision,
+      };
+    },
   },
 };
 

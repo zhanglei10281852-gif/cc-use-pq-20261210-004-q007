@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
 import { FrameReader } from './frame.js';
+import { leafHash, merkleRoot } from './merkle.js';
 
 export const MAX_CAPTURE_BYTES = 64 * 1024 * 1024;
 export const MAX_FRAMES = 400_000;
@@ -80,12 +81,15 @@ class Coverage {
   }
 }
 
-export async function readCapture(path, declaration, pid, onEvent) {
+export async function readCapture(path, declaration, pid, onEvent, options = {}) {
   const hash = createHash('sha256');
   const reader = new FrameReader();
   const coverage = new Coverage(declaration, pid);
+  const leaves = [];
+  const frames = [];
+  const gaps = [];
   let bytes = 0;
-  let frames = 0;
+  let framesSeen = 0;
   const stream = createReadStream(path, {
     highWaterMark: 32 * 1024,
     flags: constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
@@ -97,11 +101,33 @@ export async function readCapture(path, declaration, pid, onEvent) {
     }
     hash.update(chunk);
     for (const frame of reader.push(chunk)) {
-      if (++frames > MAX_FRAMES) {
+      if (++framesSeen > MAX_FRAMES) {
         throw new Error('采集帧数超出单案上限');
       }
       for (const event of coverage.record(frame)) {
+        if (event.kind === 'gap') {
+          gaps.push(event);
+        }
         onEvent(event);
+      }
+      // 重传帧不进入叶子集合：覆盖核对只处理一次，索引与证明同样只认唯一序号。
+      if (frame.sequence !== frames.at(-1)?.sequence) {
+        const digest = leafHash(frame.raw);
+        leaves.push(digest);
+        frames.push({
+          sequence: frame.sequence,
+          offset: frame.position,
+          length: frame.raw.length,
+          tick: frame.tick.toString(),
+          kind: frame.kind,
+          ...(frame.kind === 'map' ? { slot: frame.slot } : {}),
+          ...(frame.kind === 'unmap' ? { start: frame.start.toString() } : {}),
+          ...(frame.kind === 'sample' ? { channel: frame.channel } : {}),
+          ...(frame.kind === 'trip' ? { code: frame.code } : {}),
+          ...(frame.kind === 'recovery' ? { tripSequence: frame.tripSequence } : {}),
+          leaf: digest.toString('hex'),
+        });
+        options.onIndexedFrame?.(frames.at(-1));
       }
     }
   }
@@ -112,7 +138,19 @@ export async function readCapture(path, declaration, pid, onEvent) {
   }
   const tail = coverage.end();
   if (tail) {
+    gaps.push(tail);
     onEvent(tail);
   }
+  options.onIndex?.({
+    merkleRoot: merkleRoot(leaves),
+    bytes,
+    frames,
+    gaps: gaps.map(({ first, last, before, after }) => ({
+      first,
+      last,
+      before: before === null || before === undefined ? null : before.toString?.() ?? before,
+      after: after === null || after === undefined ? null : after.toString?.() ?? after,
+    })),
+  });
   return { sha256, bytes, ...coverage.summary() };
 }

@@ -34,6 +34,38 @@ export class ImageCatalog {
     return new ImageCatalog(images);
   }
 
+  // 窄包内只携带本次停机所需映像，按声明摘要自校验后装入内存。
+  static fromEmbedded(entries) {
+    if (!Array.isArray(entries)) {
+      throw new Error('窄包映像清单必须为数组');
+    }
+    const images = new Map();
+    for (const entry of entries) {
+      const bytes = Buffer.from(entry.data, 'base64');
+      if (!bytes.length || bytes.length > MAX_ELF_BYTES) {
+        throw new Error('窄包映像超出容量限制');
+      }
+      if (createHash('sha256').update(bytes).digest('hex') !== entry.sha256) {
+        throw new Error(`窄包映像槽 ${entry.slot} 摘要不符`);
+      }
+      const elf = parseElf(bytes);
+      if (elf.buildId !== entry.buildId) {
+        throw new Error(`窄包映像槽 ${entry.slot} build-id 不符`);
+      }
+      images.set(entry.slot, {
+        declaration: {
+          slot: entry.slot,
+          name: entry.name,
+          file: entry.name,
+          sha256: entry.sha256,
+          buildId: entry.buildId,
+        },
+        elf,
+      });
+    }
+    return new ImageCatalog(images);
+  }
+
   constructor(images) {
     this.#images = images;
   }

@@ -6,6 +6,7 @@ import { boundedFile, identifier, jsonBytes } from './input.js';
 import { CaseReview, documentHash, sealHandover, verifyHandover } from './review.js';
 
 const ANALYSIS_BYTES = 16 * 1024 * 1024;
+const INDEX_BYTES = 64 * 1024 * 1024;
 const ENTRY_BYTES = 8 * 1024;
 const ENTRY_PATTERN = /^review-(\d{6})\.json$/;
 
@@ -60,6 +61,11 @@ function entryName(revision) {
   return `review-${String(revision).padStart(6, '0')}.json`;
 }
 
+// 供移交包、窄包等案件产物使用的原子写入：目标已存在时不覆盖，交由调用方核对摘要。
+export async function writeAtomicJson(path, document, maximum) {
+  await writeNew(resolve(path), document, maximum);
+}
+
 export class CaseStore {
   #root;
 
@@ -71,7 +77,7 @@ export class CaseStore {
     return join(this.#root, identifier(caseId, '案件'));
   }
 
-  async register(analysis) {
+  async register(analysis, index) {
     const directory = this.#directory(analysis.caseId);
     await ensureDirectory(this.#root);
     await ensureDirectory(directory);
@@ -87,7 +93,32 @@ export class CaseStore {
         throw new Error('案件标识已绑定不同采集证据');
       }
     }
+    if (index !== undefined) {
+      if (index.merkleRoot !== analysis.merkleRoot) {
+        throw new Error('帧索引与案件分析的采集根不符');
+      }
+      try {
+        await writeNew(join(directory, 'capture-index.json'), index, INDEX_BYTES);
+      } catch (error) {
+        if (error.code !== 'EEXIST') {
+          throw error;
+        }
+      }
+    }
     return (await this.#load(analysis.caseId)).summary();
+  }
+
+  async loadIndex(caseId) {
+    const directory = this.#directory(caseId);
+    const analysis = await readDocument(directory, 'analysis.json', ANALYSIS_BYTES);
+    const index = await readDocument(directory, 'capture-index.json', INDEX_BYTES);
+    if (index.merkleRoot !== analysis.merkleRoot) {
+      throw new Error('案件帧索引与采集根断链');
+    }
+    if (!Array.isArray(index.frames) || !Array.isArray(index.gaps)) {
+      throw new Error('案件帧索引结构无效');
+    }
+    return { analysis, index };
   }
 
   async #load(caseId) {

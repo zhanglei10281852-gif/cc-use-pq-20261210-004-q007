@@ -56,6 +56,29 @@ try {
   assert.equal(replay.accepted, 1);
   assert.equal(replay.held, 1);
   assert.equal(replay.replayedEvents, events.length);
+
+  // 窄包回查：服务车只带索引和本次证据，凭定位读取把每次读取压在预算内。
+  const narrowPath = join(work, 'narrow-thermal.json');
+  const firstNarrow = cli(0, 'narrow', store, 'station-rehearsal', '4', live, narrowPath);
+  assert.ok(firstNarrow.readBytes <= 512 * 1024);
+  assert.ok(firstNarrow.frameCount <= events.length);
+  const secondNarrow = cli(0, 'narrow', store, 'station-rehearsal', '4', live,
+    join(work, 'narrow-thermal-again.json'));
+  assert.ok(secondNarrow.readBytes <= 512 * 1024);
+  assert.equal(secondNarrow.packetSha256, firstNarrow.packetSha256);
+  const narrowReplay = cli(0, 'replay', narrowPath, firstNarrow.packetSha256);
+  assert.equal(narrowReplay.classification, 'continuous-mapping');
+  assert.equal(narrowReplay.readiness, 'eligible');
+  assert.deepEqual(narrowReplay.provenance.map(({ symbol }) => symbol),
+    ['thermal_guard', 'thermal_guard']);
+  const crossChecked = cli(0, 'replay', narrowPath, firstNarrow.packetSha256, store);
+  assert.equal(crossChecked.storeCrossCheck.agreesWithRegistration, true);
+  const heldNarrow = cli(0, 'narrow', store, 'station-gap', '4', gap,
+    join(work, 'narrow-gap.json'));
+  const gapReplay = cli(0, 'replay', join(work, 'narrow-gap.json'), heldNarrow.packetSha256);
+  assert.equal(gapReplay.classification, 'critical-mapping-missing');
+  assert.deepEqual(gapReplay.reasons, ['insufficient-attribution', 'lookback-gap']);
+
   console.log(JSON.stringify({
     normal: {
       functions: thermal.evidence.map(({ symbol }) => symbol),

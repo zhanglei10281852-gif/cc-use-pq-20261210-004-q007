@@ -133,8 +133,9 @@ function validateIncident(incident, coverage, policy, bySlot, prior) {
 
 export function validateAnalysis(analysis) {
   fields(analysis, ['schema', 'caseId', 'station', 'session', 'manifestHash', 'policy',
-    'coverage', 'images', 'diagnostics', 'incidents'], '案件分析');
+    'coverage', 'merkleRoot', 'images', 'diagnostics', 'incidents'], '案件分析');
   assert(analysis.schema === 1 && HASH.test(analysis.manifestHash), '版本和声明摘要');
+  assert(HASH.test(analysis.merkleRoot), '采集帧默克尔根');
   identifier(analysis.caseId, '案件');
   identifier(analysis.station, '站点');
   const { session, policy, coverage, images, incidents } = analysis;

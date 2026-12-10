@@ -5,13 +5,15 @@ import { MAX_CAPTURE_BYTES, readCapture } from '../wire/capture.js';
 import { localFile, readManifest } from './input.js';
 import { validateAnalysis } from './qualification.js';
 
-export async function analyzeBundle(path) {
+// 接案允许完整读取一次：同时产出案件分析和供窄包回查使用的帧索引。
+export async function analyzeBundleWithIndex(path) {
   const { directory, manifest, manifestHash } = await readManifest(path);
   const { capture, caseId, station, session, images, policy } = manifest;
   const catalog = await ImageCatalog.load(images, directory);
   const addresses = new AddressSpace(catalog);
   const protection = new ProtectionReview(policy);
   const source = await localFile(directory, capture.file, MAX_CAPTURE_BYTES);
+  let index;
   const coverage = await readCapture(source, capture, session.pid, (event) => {
     if (event.kind === 'gap') {
       addresses.cover(event);
@@ -22,7 +24,7 @@ export async function analyzeBundle(path) {
       addresses.cover(event);
       protection.event(event);
     }
-  });
+  }, { onIndex: (built) => { index = built; } });
   const { incidents, diagnostics } = protection.finish();
   const analysis = {
     schema: 1,
@@ -32,10 +34,16 @@ export async function analyzeBundle(path) {
     manifestHash,
     policy,
     coverage,
+    merkleRoot: index.merkleRoot,
     images: catalog.inventory(),
     diagnostics: { ...diagnostics, ...addresses.diagnostics() },
     incidents,
   };
   validateAnalysis(analysis);
+  return { analysis, index };
+}
+
+export async function analyzeBundle(path) {
+  const { analysis } = await analyzeBundleWithIndex(path);
   return analysis;
 }
